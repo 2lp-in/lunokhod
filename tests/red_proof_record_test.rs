@@ -444,6 +444,44 @@ fn test_shell_path_mixed_with_outside_path_fails_invalid() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---------- Forma shell: fronteiras (fase 7) ----------
+
+#[test]
+fn test_shell_path_with_dot_prefix_fails_invalid() {
+    let (dir, base) = fixture_with_base("shelldotprefix");
+    git_commit(
+        &dir,
+        "test: suite nova (ref #42 - ph4)",
+        &trailer_failed(&base, "./tests/contrato.sh"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "caminho com prefixo ./ não é o caminho relativo canônico sob tests/"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_shell_path_with_uppercase_tests_fails_invalid() {
+    let (dir, base) = fixture_with_base("shelluppercase");
+    git_commit(
+        &dir,
+        "test: suite nova (ref #42 - ph4)",
+        &trailer_failed(&base, "TESTS/contrato.sh"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "a forma é sensível a caixa: o diretório de testes é tests/"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- Suporte do motor: parents em gost.git_commits ----------
 
 #[test]
