@@ -330,6 +330,158 @@ fn test_complete_cycle_does_not_shield_broken_cycle() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---------- Forma shell (lunokhod#38) ----------
+//
+// Na forma shell da spec-207 (docs/dev/red-proof-forma-por-projeto.md), os
+// nomes em `failed=` são caminhos relativos dos arquivos executáveis sob
+// `tests/`. O registro vale com esses caminhos; caminho fora de `tests/`
+// não corresponde a prova shell possível e invalida o registro.
+
+fn trailer_failed(pre: &str, failed: &str) -> String {
+    format!("Red-Proof: pre={} tests=3 failed={}", pre, failed)
+}
+
+#[test]
+fn test_shell_form_record_passes() {
+    let (dir, base) = fixture_with_base("shellvalid");
+    git_commit(
+        &dir,
+        "test: suites novas (ref #42 - ph4)",
+        &trailer_failed(&base, "tests/contrato.sh,tests/smoke.sh"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Pass,
+        "registro shell com caminhos sob tests/ deve passar: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_shell_form_nested_path_passes() {
+    let (dir, base) = fixture_with_base("shellnested");
+    git_commit(
+        &dir,
+        "test: suite nova (ref #42 - ph4)",
+        &trailer_failed(&base, "tests/e2e/contrato.sh"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Pass,
+        "caminho shell aninhado sob tests/ deve passar: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_shell_form_mixed_with_rust_names_passes() {
+    let (dir, base) = fixture_with_base("shellmixed");
+    git_commit(
+        &dir,
+        "test: provas novas (ref #42 - ph4)",
+        &trailer_failed(&base, "tests/contrato.sh,test_a"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Pass,
+        "caminho shell válido misturado com nome Rust deve passar: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_shell_path_outside_tests_fails_invalid() {
+    let (dir, base) = fixture_with_base("shelloutside");
+    git_commit(
+        &dir,
+        "test: suite nova (ref #42 - ph4)",
+        &trailer_failed(&base, "src/contrato.sh"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "caminho fora de tests/ não é prova shell possível"
+    );
+    assert!(
+        check.detail.contains("malformed") || check.detail.contains("invalid"),
+        "o erro deve indicar registro inválido: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_shell_path_mixed_with_outside_path_fails_invalid() {
+    let (dir, base) = fixture_with_base("shellmixedout");
+    git_commit(
+        &dir,
+        "test: suites novas (ref #42 - ph4)",
+        &trailer_failed(&base, "tests/contrato.sh,src/x.sh"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "um caminho fora de tests/ basta para invalidar o registro"
+    );
+    assert!(
+        check.detail.contains("malformed") || check.detail.contains("invalid"),
+        "o erro deve indicar registro inválido: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- Forma shell: fronteiras (fase 7) ----------
+
+#[test]
+fn test_shell_path_with_dot_prefix_fails_invalid() {
+    let (dir, base) = fixture_with_base("shelldotprefix");
+    git_commit(
+        &dir,
+        "test: suite nova (ref #42 - ph4)",
+        &trailer_failed(&base, "./tests/contrato.sh"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "caminho com prefixo ./ não é o caminho relativo canônico sob tests/"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_shell_path_with_uppercase_tests_fails_invalid() {
+    let (dir, base) = fixture_with_base("shelluppercase");
+    git_commit(
+        &dir,
+        "test: suite nova (ref #42 - ph4)",
+        &trailer_failed(&base, "TESTS/contrato.sh"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "a forma é sensível a caixa: o diretório de testes é tests/"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- Suporte do motor: parents em gost.git_commits ----------
 
 #[test]
