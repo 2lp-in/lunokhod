@@ -1,18 +1,30 @@
-# Espelho de checks pro GitHub Actions.
+# CI do lunokhod — arquivo unico, roda so no GitHub Actions.
 # Contrato: docs/dev/ci-e-espelho-github.md
-# Canonico (Gambi): .forgejo/workflows/ci.yml — este arquivo espelha SOMENTE
-# o job de checks de la. Publicacao nao roda aqui: ela depende de credencial
-# interna da Gambi e continua exclusiva do workflow canonico.
-name: CI (checks)
+# O job de checks espelha o workflow canonico da Gambi
+# (.forgejo/workflows/ci.yml). A publicacao do binario nas releases
+# do GitHub segue o molde do cccp (build -> publish -> notify),
+# na forma do ticket #40: release rolante `latest`, descritores
+# JSON e manifesto `ci_ready` pro Gossnab.
+name: "CI"
 
 on:
   push:
-    branches: [main]
-    tags: ['v*']
+    tags:
+      - 'v*'
+    branches:
+      - main
   pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    name: "Checks"
     # Guarda: se a Forgejo ler este arquivo pelo fallback, o job e pulado.
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
@@ -24,3 +36,200 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Rust Test Suite
         run: cargo test
+
+  # Build do binario publicado. So o binario `lunokhod` vira asset
+  # (o binario `lk` e compilado pelos checks, mas nao e publicado —
+  # escopo do ticket #40).
+  build:
+    name: "Build lunokhod-linux-amd64"
+    needs: [test]
+    if: success() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/lumenpink/gost-ci-cross:latest
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Em job de conteiner o safe.directory que o checkout registra
+      # vale so pra HOME temporaria dele; sem registrar de novo, o git
+      # do conteiner recusa o workspace por dubious ownership.
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: "Determine Release Channel and Version"
+        id: meta
+        run: |
+          REF="${{ github.ref }}"
+          if [[ "$REF" == refs/tags/v* ]]; then
+            CHANNEL="stable"
+            VERSION="${REF#refs/tags/v}"
+          else
+            CHANNEL="nightly"
+            BASE_VER=$(head -n 1 VERSION 2>/dev/null | cut -d'+' -f1 | tr -d ' \r\n' || echo "0.1.3")
+            GIT_SHA=$(git rev-parse --short HEAD)
+            DATE_STAMP=$(date +%Y%m%d)
+            VERSION="${BASE_VER}+${DATE_STAMP}.${GIT_SHA}"
+          fi
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "★ Canal: $CHANNEL | Versão: $VERSION"
+
+      - name: "Compile lunokhod (musl, estatico)"
+        run: |
+          RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-static" \
+          cargo zigbuild --release --target x86_64-unknown-linux-musl --bin lunokhod || \
+          RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-static" \
+          cargo build --release --target x86_64-unknown-linux-musl --bin lunokhod
+
+          echo "★ Validando que o binario musl e puramente estatico, sem interpretador dinamico..."
+          readelf -l target/x86_64-unknown-linux-musl/release/lunokhod | grep -q "program interpreter" && {
+            echo "ERRO CRITICO: lunokhod contem interpretador dinamico!"
+            exit 1
+          } || echo "✓ lunokhod e 100% estatico."
+
+          echo "★ Teste de fumaca no executavel compilado..."
+          ./target/x86_64-unknown-linux-musl/release/lunokhod --version
+
+      - name: "Package lunokhod-linux-amd64"
+        run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/lunokhod dist/lunokhod-linux-amd64
+          chmod +x dist/lunokhod-linux-amd64
+          sha256sum dist/lunokhod-linux-amd64
+
+      - name: "Upload dist"
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-lunokhod
+          path: dist/lunokhod-linux-amd64
+          if-no-files-found: error
+
+  # Publica o binario como asset de release do GitHub e emite o
+  # descritor que o `notify` monta em manifesto. Runner padrao
+  # (tem `gh` e `jq`); nenhum segredo alem do GITHUB_TOKEN.
+  publish:
+    name: "Publish Release Asset & Descriptor"
+    needs: [build]
+    if: success() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Determine Release Channel and Version"
+        id: rel
+        run: |
+          REF="${{ github.ref }}"
+          if [[ "$REF" == refs/tags/v* ]]; then
+            CHANNEL="stable"
+            VERSION="${REF#refs/tags/v}"
+          else
+            CHANNEL="nightly"
+            BASE_VER=$(head -n 1 VERSION 2>/dev/null | cut -d'+' -f1 | tr -d ' \r\n' || echo "0.1.3")
+            GIT_SHA=$(git rev-parse --short HEAD)
+            DATE_STAMP=$(date +%Y%m%d)
+            VERSION="${BASE_VER}+${DATE_STAMP}.${GIT_SHA}"
+          fi
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "★ Canal: $CHANNEL | Versão: $VERSION"
+
+      - name: "Download dist"
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-lunokhod
+          path: dist-root
+
+      - name: "Publish Binary to GitHub Release"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CHANNEL="${{ steps.rel.outputs.channel }}"
+          VERSION="${{ steps.rel.outputs.version }}"
+          if [ "$CHANNEL" = "stable" ]; then
+            REL="v${VERSION}"
+            gh release view "$REL" >/dev/null 2>&1 || gh release create "$REL" --title "lunokhod ${VERSION}"
+          else
+            REL="latest"
+            gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "latest (CI)"
+          fi
+          echo "REL=$REL" >> "$GITHUB_ENV"
+          gh release upload "$REL" dist-root/lunokhod-linux-amd64 --clobber
+
+      - name: "Generate Artifact Descriptor"
+        run: |
+          VERSION="${{ steps.rel.outputs.version }}"
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${REL}"
+          mkdir -p descriptors
+          file="dist-root/lunokhod-linux-amd64"
+          name=$(basename "$file")
+          digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+          jq -n --arg type "binary" --arg name "$name" --arg version "$VERSION" \
+            --arg location "${BASE_URL}/${name}" --arg digest "$digest" \
+            '{type: $type, name: $name, version: $version, location: $location, digest: $digest}' \
+            > "descriptors/${name}.json"
+          ls -l descriptors
+
+      - name: "Upload descriptor"
+        uses: actions/upload-artifact@v4
+        with:
+          name: descriptor-lunokhod
+          path: descriptors/*.json
+          if-no-files-found: error
+
+  notify:
+    # Fase final canonica (molde do gossnab#112, via cccp): avisa o
+    # Gossnab uma unica vez por (repo, SHA), com o manifesto de
+    # artefatos. Autenticacao pelo token OIDC efêmero do run (sem
+    # segredo de notify) e endpoint/audiencia por variavel do repo:
+    # sem as variaveis, o job e pulado como verde e um clone sem a
+    # infra roda a esteira inteira verde.
+    needs: [test, build, publish]
+    if: success() && vars.GOSSNAB_URL != '' && vars.GOSSNAB_AUDIENCE != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Baixar os descritores dos artefatos
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: descriptor-*
+          path: descriptors
+          merge-multiple: true
+      - name: Montar o manifesto
+        id: manifest
+        run: |
+          count=$(find descriptors -name '*.json' 2>/dev/null | wc -l)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [ "$count" -gt 0 ]; then
+            jq -s '{repo: "${{ github.repository }}", sha: "${{ github.sha }}", artifacts: .}' descriptors/*.json > ci-manifest.json
+          fi
+      - name: Publicar o manifesto na release latest
+        if: steps.manifest.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Este job NAO faz checkout: o `gh` infere o repositorio
+        # pelo remote git do diretorio e morre com "not a git
+        # repository". Todo `gh release` aqui nomeia o repo
+        # explicitamente com --repo.
+        run: |
+          gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1 || gh release create latest --repo "${{ github.repository }}" --prerelease --title "latest (CI)"
+          gh release upload latest ci-manifest.json --clobber --repo "${{ github.repository }}"
+      - name: Notificar o Gossnab (ci_ready)
+        if: steps.manifest.outputs.count != '0'
+        run: |
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${{ vars.GOSSNAB_AUDIENCE }}" | jq -r .value)
+          curl -fsS -X POST "${{ vars.GOSSNAB_URL }}/api/v1/webhooks/github" \
+            -H "X-GitHub-Event: ci_ready" \
+            -H "Authorization: Bearer $token" \
+            -H "Content-Type: application/json" \
+            --data-binary @ci-manifest.json
