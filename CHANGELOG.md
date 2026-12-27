@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **hygiene:** validadores de higiene de tickets sobre o registro sincronizado pelo Gossnab — GOSPLAN-013 (critério de aceite ausente), GOSPLAN-014 (agregador sem lista viva) e GOSPLAN-015 (dependência citada sem declaração formal), todos em `warn` (closes #25)
 - **ci:** GOSPLAN-009 passa a aceitar o `ci.yml` nos dois caminhos — canônico `.forgejo/workflows` ou formato em dois arquivos com checks isolados no `.github/workflows` (guarda de `server_url`, sem segredos, sem publish, sem registro interno); arquivo do GitHub sem a guarda segue inválido, com erros nomeados (closes #24)
 - **history:** nova regra GOSPLAN-016 (`RED-PROOF-RECORD-HISTORY`): confere no histórico o registro da prova de vermelho do cccp — trailer `Red-Proof:` do commit de fase 4 bem-formado, `pre` casando com o pai real e fase 5 posterior do mesmo ticket; o motor passa a expor `parents` em `gost.git_commits` (closes #20)
+- **ci:** o workflow do GitHub ganha a cadeia de publicação do binário nas releases do GitHub (build musl estático → publish na release rolante `latest` ou `v<versão>`, asset `lunokhod-linux-amd64` com descritor sha256 → notify com manifesto `ci_ready` pro Gossnab via OIDC), espelhando o molde do cccp e usando só o `GITHUB_TOKEN` — sem nenhuma escrita no registro da Gambi (closes #40)
 
 ### Chore
 - **ci:** migrar `publish-crate` para o Cargo Registry canônico do Gambi (`gambi.2lp.in`) (closes #17)
