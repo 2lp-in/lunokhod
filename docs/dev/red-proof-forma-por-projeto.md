@@ -7,16 +7,44 @@ Agravante medido (e2e#108): com o trailer `Red-Proof:` presente no commit da ph4
 
 Este documento define a forma. A implementação da guarda é do cccp (cccp#236); a conferência do registro no histórico é da GOSPLAN-016 (§5).
 
-## 2. Detecção Determinística do Tipo de Projeto
-A guarda classifica o projeto antes de qualquer prova, nesta ordem, sem heurística de conteúdo:
+### 1.1 A precedência pela raiz deixou o repo híbrido de fora (lunokhod#43)
+A primeira versão desta forma (lunokhod#38) decidia a stack **pela raiz do repo**: `Cargo.toml` na raiz ⇒ forma Rust. Medido em 2026-12-27 na bancada e2e_ap_federation (e2e#118, já com a guarda nova do cccp#236): a bancada é **híbrida** — `Cargo.toml` na raiz (workspace virtual do crate do agente) **e** suítes de protocolo shell sob `tests/` — então caiu na forma Rust e a ph4 barrou com `ERR_RED_PROOF_NO_TESTS` mesmo com teste shell staged e provado falhando à mão. O repo que motivou a forma shell ficou fora dela pela precedência. A bancada precisou de `--force` nomeado em cinco ciclos por este desenho (e2e#112, #113, #116, #118, #120).
 
-1. **Rust** — existe `Cargo.toml` na raiz do repositório. Vale a forma Rust da spec-207, **inalterada**.
-2. **Shell** — não existe `Cargo.toml` na raiz **e** há arquivos executáveis sob `tests/` envolvidos no ciclo (no diff da fase 4; no trailer da fase 4, para a fase 5). Vale a forma do §3.
-3. **Não suportado / sem prova possível** — nenhum dos dois: o ciclo é recusado com erro nomeado, nunca com silêncio nem aprovação vazia:
-   - nenhum teste identificável → `ERR_RED_PROOF_NO_TESTS`;
-   - stack detectada sem forma definida → `ERR_RED_PROOF_UNSUPPORTED`, nomeando a stack detectada.
+Este ticket (lunokhod#43, par do cccp#251) corrige a precedência: a forma se decide **pelo conteúdo do ciclo** — os testes novos/alterados que o stage da fase 4 carrega —, não pela raiz do repo. A detecção continua determinística, sem heurística: cada família de testes é identificada pela sua marca estrutural própria (§2), e a raiz só é consultada para nomear a recusa de um ciclo sem nenhum teste identificável.
 
-A precedência é parte da forma: `Cargo.toml` na raiz decide por Rust mesmo que existam scripts sob `tests/` (suítes auxiliares de projeto Rust não viram prova shell).
+## 2. A Decisão da Forma pelo Conteúdo do Ciclo
+Antes de qualquer prova, a guarda extrai do stage da fase 4 os testes novos/alterados **por família**, sem olhar a raiz:
+
+- **Família Rust** — nomes extraídos de `#[test]`/`#[tokio::test]` seguidos de `fn <nome>` e de cabeçalhos de hunk com `fn`, como na spec-207 original.
+- **Família shell** — arquivos **executáveis** sob `tests/` adicionados ou modificados no stage, nomeados pelo caminho relativo à raiz (§3.1).
+
+A decisão é a tabela — determinística, nesta ordem:
+
+| Caso | Conteúdo do stage da ph4 | Forma |
+|---|---|---|
+| Rust puro | só família Rust | Rust (§4) |
+| Shell puro | só família shell | shell (§3) |
+| Híbrido, ciclo shell | `Cargo.toml` na raiz + só família shell | shell (§3) |
+| Híbrido, ciclo Rust | `Cargo.toml` na raiz + só família Rust | Rust (§4) |
+| Misto | as duas famílias | mista (§2.1) |
+| Sem prova possível | nenhuma família | recusa nomeada (§2.2) |
+
+`Cargo.toml` na raiz **não** desvia um ciclo shell para a forma Rust, nem um ciclo Rust para a forma shell: quem decide é o que o ciclo carrega. Suíte shell auxiliar staged num ciclo Rust não vira prova por acidente — ela só entra na prova se for ela o teste novo/alterado do stage (família shell presente ⇒ forma shell ou mista, pelas linhas da tabela).
+
+### 2.1 A forma mista
+Com as duas famílias no stage, **cada família é provada no seu caminho**: a família Rust executa via `cargo test` contra a árvore anterior; a família shell executa diretamente pelo caminho, na mesma árvore anterior. O registro é **único**, no formato de sempre:
+
+```
+Red-Proof: pre=<sha-da-árvore-anterior> tests=<total-das-duas-famílias> failed=<vermelhos-das-duas-famílias>
+```
+
+Cada família presente precisa de **ao menos um vermelho** na sua prova: família inteira verde ao lado de outra vermelha é recusada com `ERR_RED_PROOF_BORN_GREEN`, nomeando a família que nasceu verde — teste que nasce verde não prova nada, em nenhuma família, e a vermelhidão da outra não o cobre. As duas famílias inteiras verdes são o nascido-verde comum das formas puras (e a classe de isenção do gost#112 se aplica como nelas, pelo registro substituto).
+
+### 2.2 Sem teste identificável: fail-fast nomeado
+Nenhuma família identificada no stage → o ciclo é recusado com erro nomeado, nunca com silêncio nem aprovação vazia:
+
+- regra geral → `ERR_RED_PROOF_NO_TESTS`;
+- exceção nomeada: repo **sem** `Cargo.toml` na raiz, **sem** nenhum executável sob `tests/` e **com** marcador de stack sem forma definida (`package.json` → node, `go.mod` → go, `pyproject.toml` → python, `composer.json` → php) → `ERR_RED_PROOF_UNSUPPORTED`, nomeando a stack detectada (sem marcador, "desconhecida"). É a recusa que os projetos de stack sem forma já recebiam; ela se preserva porque ali o `NO_TESTS` esconderia o motivo real: a stack não tem forma, não falta teste.
 
 ## 3. A Forma Shell
 ### 3.1 O que é um teste
@@ -39,15 +67,15 @@ Antes de gravar o commit da fase 4, a guarda:
 O worktree temporário é removido em todos os caminhos (sucesso, vermelho recusado, erro), como na forma Rust.
 
 ### 3.3 Verde (fase 5, o espelho)
-Antes de gravar o commit da fase 5, a guarda localiza o commit ph4 mais recente, lê o trailer (ausente → `ERR_RED_PROOF_MISSING`; `pre` divergente do pai real → `ERR_RED_PROOF_DIVERGENT`, como na forma Rust) e **executa diretamente pelo caminho**, na árvore atual, cada teste listado em `failed=`:
+Antes de gravar o commit da fase 5, a guarda localiza o commit ph4 mais recente, lê o trailer (ausente → `ERR_RED_PROOF_MISSING`; `pre` divergente do pai real → `ERR_RED_PROOF_DIVERGENT`, como na forma Rust) e reexecuta, na árvore atual, cada teste listado em `failed=` **no caminho da sua família** (§2): caminho sob `tests/` executa **diretamente pelo caminho**; nome sem `/` executa via `cargo test`. O espelho é por nome, não pelo repo: a presença de `Cargo.toml` na raiz **não** desvia um caminho shell para o cargo (o caso híbrido), e a ausência dele não desvia um nome Rust para a execução direta — nome de família Rust em repo sem `Cargo.toml` é recusado com `ERR_RED_PROOF_UNSUPPORTED` nomeando a stack detectada, como na decisão sem prova do §2.2.
 
-- todos saem **0** → verde conferido, o commit avança;
-- algum sai **≠ 0** → recusa com `ERR_RED_PROOF_STILL_RED`, **nomeando os testes que falham**.
+- todos saem **0** (na semântica de verde de cada família) → verde conferido, o commit avança;
+- algum não passa → recusa com `ERR_RED_PROOF_STILL_RED`, **nomeando os testes que falham**.
 
 Os nomes da prova shell são caminhos executáveis: **nunca** são reexecutados como filtros de `cargo test` nem de outro executor (o episódio do e2e#108 é o comportamento proibido por esta forma).
 
-## 4. Forma Rust Inalterada
-Nada muda para projeto Rust: extração de nomes de `#[test]`/`#[tokio::test]`, execução via `cargo test`, erros e trailer como na spec-207 original. A detecção do §2 é o único ponto de contato, e ela preserva o comportamento atual em qualquer repo com `Cargo.toml`.
+## 4. Forma Rust Pura Inalterada
+Nada muda para o ciclo Rust puro: extração de nomes de `#[test]`/`#[tokio::test]`, execução via `cargo test`, erros e trailer como na spec-207 original. A decisão do §2 é o único ponto de contato — ela muda **quando** cada forma se aplica (pelo conteúdo do ciclo, não pela raiz), nunca **como** cada forma prova. Na forma mista, a família Rust é provada exatamente por esta forma, e a família shell exatamente pela do §3.
 
 ## 5. O Registro no Histórico (GOSPLAN-016)
 A GOSPLAN-016 (`RED-PROOF-RECORD-HISTORY`, `docs/dev/red-proof-record-history.md`) confere o registro sem reexecutar prova, e o formato do trailer é único para as duas formas. O que esta forma acrescenta à conferência do registro é a **coerência dos nomes**:
@@ -56,6 +84,8 @@ A GOSPLAN-016 (`RED-PROOF-RECORD-HISTORY`, `docs/dev/red-proof-record-history.md
 - entrada de `failed=` que **é um caminho** (contém `/`) só pode ser nome de teste shell, e teste shell mora sob `tests/` (§3.1): caminho fora de `tests/` não corresponde a prova shell possível → o registro é inválido, `ERR_RED_PROOF_RECORD_INVALID`.
 
 Sem essa coerência, o avaliador aceitaria como prova shell um caminho que a guarda jamais executaria como teste — o registro viraria carimbo de formato. A conferência continua estrutural (não lê o conteúdo dos arquivos nem reexecuta suítes), no mesmo desenho da GOSPLAN-016.
+
+A precedência pelo conteúdo do ciclo (lunokhod#43) **não cria forma de registro nova**: o trailer continua único, e a forma de cada entrada se lê dos próprios nomes — caminho sob `tests/` ⇒ família shell; nome sem `/` ⇒ família Rust. Os registros dos ciclos híbridos e mistos que a guarda passa a produzir (trailer só-shell vindo de repo com `Cargo.toml`, trailer misto) têm exatamente as formas que esta conferência já julga: a tabela do §6 não muda, e nenhum caso novo de registro nasce da nova precedência — quem muda é a guarda, que passa a *produzir* registros que o histórico já sabia conferir.
 
 *Alternativa descartada:* o avaliador conferir a existência atual dos arquivos nomeados. Descartada porque o escopo é `git-history`: o arquivo pode ter sido removido ou renomeado depois, legitimamente; quem confere existência e execução é a guarda, no portão da fase 5.
 
@@ -70,6 +100,9 @@ Sem essa coerência, o avaliador aceitaria como prova shell um caminho que a gua
 | ph4 com caminho fora de `tests/` (`failed=src/contrato.sh`) | falha `ERR_RED_PROOF_RECORD_INVALID` |
 | ph4 com caminho válido e outro fora (`failed=tests/contrato.sh,src/x.sh`) | falha `ERR_RED_PROOF_RECORD_INVALID` |
 | ph4 com trailer Rust (nomes sem `/`), demais casos da GOSPLAN-016 | comportamento inalterado |
+| ph4 de ciclo híbrido/misto (só-shell ou misto, repo com `Cargo.toml`) | mesmas linhas acima — o registro não carrega a forma do repo, só os nomes |
 
 ## 7. Testes do Avaliador
 No padrão de `tests/red_proof_record_test.rs` (lunokhod#20): fixtures git temporários com a definição real da GOSPLAN-016 lida do catálogo do repositório, cobrindo a tabela do §6 — forma shell válida (simples, aninhada e mista) e a coerência de caminho (fora de `tests/`, sozinho e misturado). A fase 7 muta o script da regra (remover a coerência de caminho) e o mutante deve morrer na suíte.
+
+A precedência pelo conteúdo do ciclo (lunokhod#43) não acrescenta caso à suíte do avaliador: ela decide **na guarda** (cccp#251), e o §5 registra por que nenhum caso novo de registro nasce dela. A suíte do #38 já cobre todas as formas de trailer que a nova precedência produz.
