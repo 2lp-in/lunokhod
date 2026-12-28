@@ -19,7 +19,7 @@ Red-Proof: pre=<sha> tests=<n> failed=<nome1,nome2,...>
 - `tests`: inteiro ≥ 1, total de testes novos/alterados executados contra a árvore anterior.
 - `failed`: lista não vazia, separada por vírgulas, dos testes que falharam na árvore anterior (os vermelhos). Lista vazia ou ausente invalida o registro — prova sem vermelho não é prova.
 
-Os nomes em `failed` seguem a forma da prova por tipo de projeto (`docs/dev/red-proof-forma-por-projeto.md`, lunokhod#38): nomes de teste Rust na forma Rust; **caminhos relativos sob `tests/`** na forma shell. Entrada que é caminho (contém `/`) fora de `tests/` não corresponde a prova shell possível e invalida o registro (`ERR_RED_PROOF_RECORD_INVALID`).
+Os nomes em `failed` seguem a forma da prova por tipo de projeto (`docs/dev/red-proof-forma-por-projeto.md`, lunokhod#38; precedência pelo conteúdo do ciclo em lunokhod#43): nomes de teste Rust na família Rust; **caminhos relativos sob `tests/`** na família shell; as duas famílias podem se unir num único trailer na forma mista. Entrada que é caminho (contém `/`) fora de `tests/` não corresponde a prova shell possível e invalida o registro (`ERR_RED_PROOF_RECORD_INVALID`).
 
 ## 3. A Regra Nova: GOSPLAN-016 (`RED-PROOF-RECORD-HISTORY`)
 - **Tier 2, escopo `git-history`, severidade `error`.** Numeração seguinte livre do catálogo GOSPLAN neste repositório (013–015 são a higiene de tickets, lunokhod#25).
