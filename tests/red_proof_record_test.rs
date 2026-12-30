@@ -686,11 +686,7 @@ fn test_ph4_with_ancestor_pre_without_fp_fails_divergent() {
     // O pre aponta pro avô do ph4: commit real do histórico, mas não pai.
     // Sem fp, a linhagem é estrita por pre — ancestral não confere.
     git_commit(&dir, "feat: passo intermediario", "meio");
-    let ph4 = git_commit(
-        &dir,
-        "test: testes novos (ref #42 - ph4)",
-        &trailer(&base),
-    );
+    let ph4 = git_commit(&dir, "test: testes novos (ref #42 - ph4)", &trailer(&base));
     git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
     let check = evaluate_fixture(&dir);
     assert_eq!(
