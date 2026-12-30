@@ -480,7 +480,7 @@ tier = 2
 ERR_TICKET_DEPENDENCY_NOT_DECLARED = "Ticket #{ticket} cites a dependency on ticket #{dep} without the formal 'Depende de:' declaration in the synced ticket record (.antigravity/tickets.md)"
 
 [rules.GOSPLAN-016]
-description = "Every phase 4 commit in the git history must carry a valid Red-Proof trailer (pre matching a real parent, tests >= 1, non-empty failed list, shell-form path entries under tests/) with a later phase 5 commit for the same ticket"
+description = "Every phase 4 commit in the git history must carry a valid Red-Proof trailer (pre matching a real parent — or, after a history rewrite, an fp fingerprint matching the commit's current diff —, tests >= 1, non-empty failed list, shell-form path entries under tests/) with a later phase 5 commit for the same ticket"
 docs_url = "https://gosplan.2lp.in/1.1.0/rules/GOSPLAN-016"
 name = "RED-PROOF-RECORD-HISTORY"
 scope = "git-history"
@@ -496,7 +496,7 @@ local function parse_trailer(body)
         local trimmed = line:match("^%s*(.-)%s*$")
         local rest = trimmed:match("^Red%-Proof:%s*(.+)$")
         if rest then
-            local pre, tests, failed = nil, nil, nil
+            local pre, tests, failed, fp = nil, nil, nil, nil
             for tok in rest:gmatch("%S+") do
                 local v = tok:match("^pre=(.+)$")
                 if v then pre = v end
@@ -504,11 +504,13 @@ local function parse_trailer(body)
                 if t then tests = t end
                 local f = tok:match("^failed=(.+)$")
                 if f then failed = f end
+                local p = tok:match("^fp=(.+)$")
+                if p then fp = p end
             end
-            return pre, tests, failed, true
+            return pre, tests, failed, true, fp
         end
     end
-    return nil, nil, nil, false
+    return nil, nil, nil, false, nil
 end
 
 local function has_failed_name(failed)
@@ -557,7 +559,7 @@ for i, c in ipairs(commits) do
     local header = c.header or ""
     local tid = ticket_of(header)
     if tid and header:match("%- ph4%)") then
-        local pre, tests, failed, found = parse_trailer(c.body or "")
+        local pre, tests, failed, found, fp = parse_trailer(c.body or "")
         if not found then
             return false, "ERR_RED_PROOF_RECORD_MISSING", { hash = c.hash or "", ticket = tid }
         end
@@ -574,7 +576,17 @@ for i, c in ipairs(commits) do
             end
         end
         if not parent_ok then
-            return false, "ERR_RED_PROOF_RECORD_DIVERGENT", { hash = c.hash or "", ticket = tid, pre = pre }
+            -- Linhagem por conteúdo (cccp#276, lunokhod#47): a fase 4
+            -- rebaseada ganha pai novo com o mesmo conteúdo; o trailer
+            -- confere pelo fp bem-formado (16 hex) igual à impressão do
+            -- diff atual do commit. Sem fp — ou com fp divergente — o
+            -- pre divergente continua divergência: sem compatibilidade
+            -- silenciosa pros registros anteriores ao fp.
+            local fp_ok = fp ~= nil and #fp == 16 and fp:match("^%x+$") ~= nil
+                and (c.diff_fingerprint or "") ~= "" and fp == c.diff_fingerprint
+            if not fp_ok then
+                return false, "ERR_RED_PROOF_RECORD_DIVERGENT", { hash = c.hash or "", ticket = tid, pre = pre }
+            end
         end
         local has_ph5 = false
         for j = 1, i - 1 do
@@ -597,7 +609,7 @@ tier = 2
 [rules.GOSPLAN-016.messages]
 ERR_RED_PROOF_RECORD_MISSING = "Commit {hash} (ticket #{ticket}) has no valid Red-Proof record: the cycle is not proven"
 ERR_RED_PROOF_RECORD_INVALID = "Commit {hash} (ticket #{ticket}) carries a malformed Red-Proof trailer (invalid record): pre, tests >= 1, a non-empty failed list and shell-form path entries under tests/ are required"
-ERR_RED_PROOF_RECORD_DIVERGENT = "Commit {hash} (ticket #{ticket}) records Red-Proof pre={pre}, which matches no real parent of the phase 4 commit"
+ERR_RED_PROOF_RECORD_DIVERGENT = "Commit {hash} (ticket #{ticket}) records Red-Proof pre={pre}, which matches no real parent of the phase 4 commit, and no fp fingerprint matching the commit's current diff"
 ERR_RED_PROOF_RECORD_NO_PH5 = "Commit {hash} (ticket #{ticket}) has a Red-Proof record but no later Phase 5 (ph5) commit for the same ticket"
 
 [rules.GOST-001]

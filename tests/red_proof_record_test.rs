@@ -756,6 +756,24 @@ fn test_git_commits_exposes_diff_fingerprint() {
 }
 
 #[test]
+fn test_git_commits_diff_fingerprint_delete_and_no_trailing_newline() {
+    let dir = temp_fixture("fpdelete");
+    git_init(&dir);
+    std::fs::write(dir.join("a.txt"), "um\ndois\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "para apagar\n").unwrap();
+    git_commit_all(&dir, "chore: base", "raiz");
+    // Linha nova sem newline final (o marcador "\ No newline" não entra
+    // na forma canônica) e um arquivo apagado (linhas removidas entram).
+    std::fs::write(dir.join("a.txt"), "um\ndois\ntres").unwrap();
+    std::fs::remove_file(dir.join("b.txt")).unwrap();
+    git_commit_all(&dir, "feat: muda e apaga", "mudanca");
+    // Valor dourado: SHA-256 de
+    // "file:a.txt\n+tres\nfile:b.txt\n-para apagar\n" truncado em 16 hex.
+    assert_eq!(head_fingerprint(&dir), "fe8e608882b60c04");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_git_commits_diff_fingerprint_ignores_version_metadata() {
     let dir = temp_fixture("fpmetadata");
     git_init(&dir);
@@ -805,7 +823,6 @@ fn test_git_commits_diff_fingerprint_survives_rebase() {
             "-c",
             "commit.gpgsign=false",
             "cherry-pick",
-            "-q",
             &mudanca,
         ],
     );
