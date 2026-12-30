@@ -35,8 +35,10 @@ A decisão é a tabela — determinística, nesta ordem:
 Com as duas famílias no stage, **cada família é provada no seu caminho**: a família Rust executa via `cargo test` contra a árvore anterior; a família shell executa diretamente pelo caminho, na mesma árvore anterior. O registro é **único**, no formato de sempre:
 
 ```
-Red-Proof: pre=<sha-da-árvore-anterior> tests=<total-das-duas-famílias> failed=<vermelhos-das-duas-famílias>
+Red-Proof: pre=<sha-da-árvore-anterior> tests=<total-das-duas-famílias> failed=<vermelhos-das-duas-famílias> fp=<impressão-do-conteúdo>
 ```
+
+O `fp=` é a impressão digital do conteúdo da mudança (cccp#276, §5): cunhado pela guarda junto da prova; registros anteriores a ele não o carregam e só conferem por `pre`.
 
 Cada família presente precisa de **ao menos um vermelho** na sua prova: família inteira verde ao lado de outra vermelha é recusada com `ERR_RED_PROOF_BORN_GREEN`, nomeando a família que nasceu verde — teste que nasce verde não prova nada, em nenhuma família, e a vermelhidão da outra não o cobre. As duas famílias inteiras verdes são o nascido-verde comum das formas puras (e a classe de isenção do gost#112 se aplica como nelas, pelo registro substituto).
 
@@ -59,7 +61,7 @@ Antes de gravar o commit da fase 4, a guarda:
 4. Registra a prova no corpo do commit da fase 4, no **mesmo formato** da forma Rust:
 
    ```
-   Red-Proof: pre=<sha-da-árvore-anterior> tests=<total-executados> failed=<caminho1,caminho2,...>
+   Red-Proof: pre=<sha-da-árvore-anterior> tests=<total-executados> failed=<caminho1,caminho2,...> fp=<impressão-do-conteúdo>
    ```
 
    `tests` é o total de testes executados contra a árvore anterior; `failed` lista, por caminho e separados por vírgula, os que saíram ≠ 0. Lista vazia invalida a prova — prova sem vermelho não é prova.
@@ -84,6 +86,8 @@ A GOSPLAN-016 (`RED-PROOF-RECORD-HISTORY`, `docs/dev/red-proof-record-history.md
 - entrada de `failed=` que **é um caminho** (contém `/`) só pode ser nome de teste shell, e teste shell mora sob `tests/` (§3.1): caminho fora de `tests/` não corresponde a prova shell possível → o registro é inválido, `ERR_RED_PROOF_RECORD_INVALID`.
 
 Sem essa coerência, o avaliador aceitaria como prova shell um caminho que a guarda jamais executaria como teste — o registro viraria carimbo de formato. A conferência continua estrutural (não lê o conteúdo dos arquivos nem reexecuta suítes), no mesmo desenho da GOSPLAN-016.
+
+A conferência da **linhagem** acompanha o cccp#276 (lunokhod#47): `pre` divergente do pai real **não** é divergência quando o trailer carrega `fp=` bem-formado (16 hex) igual à impressão digital do diff atual do commit de fase 4 — é o caso da fase 4 **rebaseada** (pai novo, mesmo conteúdo), cuja linhagem se confere pelo conteúdo. `fp` diferente — ou ausente, nos registros anteriores ao cccp#276 — com `pre` divergente continua `ERR_RED_PROOF_RECORD_DIVERGENT`: conteúdo de teste alterado depois da prova e trailer transplantado de outro ciclo seguem barrados, porque o diff atual não cunha a mesma impressão. A impressão é calculada pelo motor (`diff_fingerprint` em `gost.git_commits`) com a canonização da spec-207 — forma canônica do diff, SHA-256 truncado em 16 hex, metadados de versão fora — detalhada em `docs/dev/red-proof-record-history.md` (§2 e §4.1). O formato do trailer continua único para as duas formas: o `fp` é do conteúdo da mudança, não da família da prova.
 
 A precedência pelo conteúdo do ciclo (lunokhod#43) **não cria forma de registro nova**: o trailer continua único, e a forma de cada entrada se lê dos próprios nomes — caminho sob `tests/` ⇒ família shell; nome sem `/` ⇒ família Rust. Os registros dos ciclos híbridos e mistos que a guarda passa a produzir (trailer só-shell vindo de repo com `Cargo.toml`, trailer misto) têm exatamente as formas que esta conferência já julga: a tabela do §6 não muda, e nenhum caso novo de registro nasce da nova precedência — quem muda é a guarda, que passa a *produzir* registros que o histórico já sabia conferir.
 

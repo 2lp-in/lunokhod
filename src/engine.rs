@@ -93,6 +93,97 @@ pub fn list_files_recursive(dir: &Path, base: &Path) -> Vec<String> {
     files
 }
 
+/// Nomes de arquivo cujas mudanças nunca entram na impressão da prova,
+/// em qualquer profundidade: os metadados de versão (`VERSION`,
+/// `Cargo.toml`, `Cargo.lock`). Os carimbos deles são aplicados pelo
+/// próprio cccp ao gravar o commit, depois da prova — incluí-los faria a
+/// impressão cunhada incasável por construção (cccp#276).
+fn is_version_metadata_file(path: &str) -> bool {
+    let file_name = path.rsplit('/').next().unwrap_or("");
+    matches!(file_name, "VERSION" | "Cargo.toml" | "Cargo.lock")
+}
+
+/// Impressão digital de uma mudança a partir do texto do diff unificado,
+/// na canonização da spec-207 do cccp ("Linhagem da prova após reescrita
+/// do histórico", cccp#276) — a mesma com que o cccp cunha e confere o
+/// `fp=` do trailer `Red-Proof:`.
+///
+/// Forma canônica: para cada arquivo do diff, na ordem do diff, um
+/// marcador `file:` com o caminho, seguido das linhas removidas e
+/// adicionadas, com o sinal. Linhas de contexto, cabeçalhos de hunk e
+/// números de linha ficam fora — são o que o rebase reescreve sem tocar
+/// o conteúdo — e os arquivos de metadado de versão também. A impressão
+/// é o SHA-256 dessa forma, truncado nos primeiros 16 hexadecimais:
+/// conteúdo idêntico imprime idêntico através de um rebase; qualquer
+/// mudança no conteúdo provado imprime diferente.
+pub fn proof_diff_fingerprint(diff: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut canonical = String::new();
+    let mut skipping_file = false;
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let path = rest.rsplit(" b/").next().unwrap_or("");
+            skipping_file = is_version_metadata_file(path);
+            if !skipping_file {
+                canonical.push_str("file:");
+                canonical.push_str(path);
+                canonical.push('\n');
+            }
+            continue;
+        }
+        if skipping_file {
+            continue;
+        }
+        if (line.starts_with('+') && !line.starts_with("+++"))
+            || (line.starts_with('-') && !line.starts_with("---"))
+        {
+            canonical.push_str(line);
+            canonical.push('\n');
+        }
+    }
+    let digest = Sha256::digest(canonical.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{:02x}", b)).collect();
+    hex[..16].to_string()
+}
+
+/// Impressão digital do diff de um commit contra o primeiro pai,
+/// exposta em `gost.git_commits` como `diff_fingerprint` (lunokhod#47).
+/// Commit raiz (sem pai) ou diff não calculável carrega "" — sem
+/// impressão, a linhagem só confere por `pre`, como no cccp. Merge
+/// confere pelo diff contra o primeiro pai, como no montador de
+/// histórico do cccp (que toma o primeiro SHA de `%P`).
+fn commit_diff_fingerprint(repo: &git2::Repository, commit: &git2::Commit) -> String {
+    if commit.parent_count() == 0 {
+        return String::new();
+    }
+    let Ok(parent) = commit.parent(0) else {
+        return String::new();
+    };
+    let (Ok(parent_tree), Ok(tree)) = (parent.tree(), commit.tree()) else {
+        return String::new();
+    };
+    let Ok(diff) = repo.diff_tree_to_tree(Some(&parent_tree), Some(&tree), None) else {
+        return String::new();
+    };
+    // O texto é remontado linha a linha: nas linhas de conteúdo o
+    // libgit2 entrega o sinal ('+', '-', ' ') separado do conteúdo, e a
+    // forma do `git diff` o traz colado — sem recolocá-lo, a canonização
+    // não enxerga linha nenhuma de mudança. Cabeçalhos de arquivo e de
+    // hunk já vêm completos no conteúdo.
+    let mut text = Vec::new();
+    let _ = diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
+        match line.origin() {
+            '+' | '-' | ' ' => {
+                text.push(line.origin() as u8);
+                text.extend_from_slice(line.content());
+            }
+            _ => text.extend_from_slice(line.content()),
+        }
+        true
+    });
+    proof_diff_fingerprint(&String::from_utf8_lossy(&text))
+}
+
 pub fn create_lua_environment(root: &Path) -> mlua::Result<Lua> {
     let lua = Lua::new();
     let root_path = root.to_path_buf();
@@ -215,6 +306,18 @@ pub fn create_lua_environment(root: &Path) -> mlua::Result<Lua> {
                                     parents_table.set(p_idx + 1, parent_id.to_string())?;
                                 }
                                 commit_table.set("parents", parents_table)?;
+                                // diff_fingerprint: impressão digital do
+                                // diff contra o primeiro pai, na
+                                // canonização da spec-207 (cccp#276).
+                                // Aditivo: a conferência da linhagem da
+                                // prova de vermelho pelo conteúdo
+                                // (GOSPLAN-016, lunokhod#47) precisa dela.
+                                // Commit raiz carrega "" (sem diff
+                                // calculável, só confere por `pre`).
+                                commit_table.set(
+                                    "diff_fingerprint",
+                                    commit_diff_fingerprint(&repo, &commit),
+                                )?;
                                 list.set(idx, commit_table)?;
                                 idx += 1;
                             }

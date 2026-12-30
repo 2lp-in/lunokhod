@@ -1,4 +1,5 @@
 //! Testes da regra GOSPLAN-016 (RED-PROOF-RECORD-HISTORY), lunokhod#20.
+//! A linhagem por conteúdo (`fp=`, cccp#276) é coberta pelo lunokhod#47.
 //!
 //! A regra confere, no histórico git (escopo `git-history`), o registro da
 //! prova de vermelho gerado pelo cccp no commit de fase 4 (cccp#207): o
@@ -502,6 +503,461 @@ fn test_git_commits_exposes_parents() {
     assert_eq!(parent_of_child, base);
     assert_eq!(n_parents_root, 0);
     assert!(!child.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- Linhagem por conteúdo: fp= (lunokhod#47, par do cccp#276) ----------
+//
+// Desde o cccp#276 o trailer carrega `fp=` — a impressão digital do
+// conteúdo da mudança da fase 4. A fase 4 rebaseada (pai novo, mesmo
+// conteúdo) confere pela impressão; sem `fp` ou com `fp` divergente, o
+// `pre` divergente continua divergência. O motor expõe a impressão de
+// cada commit em `diff_fingerprint` (gost.git_commits), com a canonização
+// da spec-207 do cccp.
+
+const PRE_NAO_PAI: &str = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
+
+fn trailer_fp(pre: &str, fp: &str) -> String {
+    format!(
+        "Red-Proof: pre={} tests=3 failed=test_a,test_b fp={}",
+        pre, fp
+    )
+}
+
+/// Escreve um arquivo e commita só ele: o commit de fase 4 destes fixtures
+/// precisa de diff real contra o pai pra ter impressão.
+fn git_commit_file(dir: &Path, path: &str, content: &str, header: &str, body: &str) -> String {
+    std::fs::write(dir.join(path), content).unwrap();
+    git(dir, &["add", path]);
+    git(
+        dir,
+        &[
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            header,
+            "-m",
+            body,
+        ],
+    );
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// Regrava a mensagem do commit HEAD sem tocar árvore nem pai: a
+/// impressão do diff é estável sob amend de mensagem, então o fixture lê
+/// a impressão do commit já gravado e cunha o trailer com ela.
+fn git_amend_message(dir: &Path, header: &str, body: &str) -> String {
+    git(
+        dir,
+        &[
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--amend",
+            "-q",
+            "-m",
+            header,
+            "-m",
+            body,
+        ],
+    );
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// Lê a impressão digital que o motor expõe pro commit HEAD.
+fn head_fingerprint(dir: &Path) -> String {
+    let lua = create_lua_environment(dir).expect("ambiente Lua");
+    lua.load("local cs = gost.git_commits(10)\nreturn cs[1].diff_fingerprint")
+        .eval()
+        .expect("o motor deve expor diff_fingerprint em gost.git_commits")
+}
+
+#[test]
+fn test_rebased_ph4_with_matching_fp_passes() {
+    let (dir, _base) = fixture_with_base("fpmatch");
+    git_commit_file(
+        &dir,
+        "prova.txt",
+        "conteudo da prova\n",
+        "test: testes novos (ref #42 - ph4)",
+        &trailer(PRE_NAO_PAI),
+    );
+    let fp = head_fingerprint(&dir);
+    assert_eq!(fp.len(), 16, "a impressão deve ter 16 hex: {}", fp);
+    git_amend_message(
+        &dir,
+        "test: testes novos (ref #42 - ph4)",
+        &trailer_fp(PRE_NAO_PAI, &fp),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Pass,
+        "ph4 rebaseada com fp conferindo deve passar: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_rebased_ph4_with_wrong_fp_fails_divergent() {
+    let (dir, _base) = fixture_with_base("fpwrong");
+    git_commit_file(
+        &dir,
+        "prova.txt",
+        "conteudo da prova\n",
+        "test: testes novos (ref #42 - ph4)",
+        &trailer(PRE_NAO_PAI),
+    );
+    let fp = head_fingerprint(&dir);
+    let wrong = if fp.starts_with('0') {
+        "1111111111111111"
+    } else {
+        "0000000000000000"
+    };
+    let ph4 = git_amend_message(
+        &dir,
+        "test: testes novos (ref #42 - ph4)",
+        &trailer_fp(PRE_NAO_PAI, wrong),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "fp divergente não salva o pre divergente"
+    );
+    assert!(
+        check.detail.contains(&ph4),
+        "o erro deve nomear o commit divergente: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_rebased_ph4_with_malformed_fp_fails_divergent() {
+    let (dir, _base) = fixture_with_base("fpmalformed");
+    git_commit_file(
+        &dir,
+        "prova.txt",
+        "conteudo da prova\n",
+        "test: testes novos (ref #42 - ph4)",
+        &trailer(PRE_NAO_PAI),
+    );
+    // O motor expõe a impressão, mas o trailer carrega um fp que não é
+    // 16 hex: não é impressão bem-formada e não confere.
+    let fp = head_fingerprint(&dir);
+    assert_eq!(fp.len(), 16, "a impressão deve ter 16 hex: {}", fp);
+    let ph4 = git_amend_message(
+        &dir,
+        "test: testes novos (ref #42 - ph4)",
+        &trailer_fp(PRE_NAO_PAI, "xyz123"),
+    );
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "fp malformado não salva o pre divergente"
+    );
+    assert!(
+        check.detail.contains(&ph4),
+        "o erro deve nomear o commit divergente: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_ph4_with_ancestor_pre_without_fp_fails_divergent() {
+    let (dir, base) = fixture_with_base("fpancestor");
+    // O pre aponta pro avô do ph4: commit real do histórico, mas não pai.
+    // Sem fp, a linhagem é estrita por pre — ancestral não confere.
+    git_commit(&dir, "feat: passo intermediario", "meio");
+    let ph4 = git_commit(&dir, "test: testes novos (ref #42 - ph4)", &trailer(&base));
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "pre ancestral sem fp não confere: a conferência é pelo pai"
+    );
+    assert!(
+        check.detail.contains(&ph4),
+        "o erro deve nomear o commit divergente: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- Linhagem por conteúdo: mutantes e fronteiras (fase 7) ----------
+
+#[test]
+fn test_rebased_ph4_with_matching_fp_but_no_ph5_fails() {
+    let (dir, _base) = fixture_with_base("fpbutnoph5");
+    git_commit_file(
+        &dir,
+        "prova.txt",
+        "conteudo da prova\n",
+        "test: testes novos (ref #42 - ph4)",
+        &trailer(PRE_NAO_PAI),
+    );
+    let fp = head_fingerprint(&dir);
+    git_amend_message(
+        &dir,
+        "test: testes novos (ref #42 - ph4)",
+        &trailer_fp(PRE_NAO_PAI, &fp),
+    );
+    // Sem fase 5: o fp confere a linhagem, mas não substitui o ciclo.
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "fp conferindo não dispensa a fase 5 posterior"
+    );
+    assert!(
+        check.detail.contains("Phase 5") || check.detail.contains("ph5"),
+        "o erro deve indicar a fase 5 ausente: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_ph4_with_matching_fp_but_zero_tests_fails_invalid() {
+    let (dir, _base) = fixture_with_base("fpbutinvalid");
+    git_commit_file(
+        &dir,
+        "prova.txt",
+        "conteudo da prova\n",
+        "test: testes novos (ref #42 - ph4)",
+        &trailer(PRE_NAO_PAI),
+    );
+    let fp = head_fingerprint(&dir);
+    let body = format!(
+        "Red-Proof: pre={} tests=0 failed=test_a fp={}",
+        PRE_NAO_PAI, fp
+    );
+    git_amend_message(&dir, "test: testes novos (ref #42 - ph4)", &body);
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    // A validade do registro vem antes da linhagem: fp não salva
+    // registro malformado.
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "fp conferindo não salva registro inválido"
+    );
+    assert!(
+        check.detail.contains("malformed") || check.detail.contains("invalid"),
+        "o erro deve indicar registro inválido: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_git_commits_diff_fingerprint_changes_with_content() {
+    let dir = temp_fixture("fpchanges");
+    git_init(&dir);
+    std::fs::write(dir.join("alvo.txt"), "linha um\n").unwrap();
+    let base = git_commit_all(&dir, "chore: base", "raiz");
+    std::fs::write(dir.join("alvo.txt"), "linha um\nlinha dois\n").unwrap();
+    git_commit_all(&dir, "feat: versao a", "a");
+    let fp_a = head_fingerprint(&dir);
+    git(&dir, &["checkout", "-q", &base]);
+    std::fs::write(dir.join("alvo.txt"), "linha um\noutra linha\n").unwrap();
+    git_commit_all(&dir, "feat: versao b", "b");
+    let fp_b = head_fingerprint(&dir);
+    assert_ne!(
+        fp_a, fp_b,
+        "conteúdo diferente imprime diferente: a impressão não é constante"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- Suporte do motor: diff_fingerprint em gost.git_commits ----------
+
+/// Commita tudo que estiver na árvore de trabalho do fixture.
+fn git_commit_all(dir: &Path, header: &str, body: &str) -> String {
+    git(dir, &["add", "-A"]);
+    git(
+        dir,
+        &[
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            header,
+            "-m",
+            body,
+        ],
+    );
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn test_git_commits_exposes_diff_fingerprint() {
+    let dir = temp_fixture("fingerprint");
+    git_init(&dir);
+    std::fs::write(dir.join("alvo.txt"), "linha um\n").unwrap();
+    git_commit_all(&dir, "chore: base", "raiz");
+    std::fs::write(dir.join("alvo.txt"), "linha um\nlinha dois\n").unwrap();
+    git_commit_all(&dir, "feat: adiciona linha dois", "mudanca");
+    let lua = create_lua_environment(&dir).expect("ambiente Lua");
+    let (fp_head, fp_root): (String, String) = lua
+        .load(
+            "local cs = gost.git_commits(10)\n\
+             return cs[1].diff_fingerprint, cs[2].diff_fingerprint",
+        )
+        .eval()
+        .unwrap();
+    // Valor dourado: SHA-256 de "file:alvo.txt\n+linha dois\n" truncado
+    // em 16 hex — a forma canônica da spec-207, calculada por
+    // implementação independente sobre a saída do `git diff`.
+    assert_eq!(fp_head, "a09b37a523a06c0a");
+    assert_eq!(fp_root, "", "commit raiz não tem diff calculável");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_git_commits_diff_fingerprint_delete_and_no_trailing_newline() {
+    let dir = temp_fixture("fpdelete");
+    git_init(&dir);
+    std::fs::write(dir.join("a.txt"), "um\ndois\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "para apagar\n").unwrap();
+    git_commit_all(&dir, "chore: base", "raiz");
+    // Linha nova sem newline final (o marcador "\ No newline" não entra
+    // na forma canônica) e um arquivo apagado (linhas removidas entram).
+    std::fs::write(dir.join("a.txt"), "um\ndois\ntres").unwrap();
+    std::fs::remove_file(dir.join("b.txt")).unwrap();
+    git_commit_all(&dir, "feat: muda e apaga", "mudanca");
+    // Valor dourado: SHA-256 de
+    // "file:a.txt\n+tres\nfile:b.txt\n-para apagar\n" truncado em 16 hex.
+    assert_eq!(head_fingerprint(&dir), "fe8e608882b60c04");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_git_commits_diff_fingerprint_ignores_version_metadata() {
+    let dir = temp_fixture("fpmetadata");
+    git_init(&dir);
+    std::fs::write(dir.join("VERSION"), "1.0.0\n").unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "version = \"1.0.0\"\n").unwrap();
+    std::fs::write(dir.join("Cargo.lock"), "version = 3\n").unwrap();
+    git_commit_all(&dir, "chore: base", "raiz");
+    std::fs::write(dir.join("VERSION"), "1.0.1\n").unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "version = \"1.0.1\"\n").unwrap();
+    std::fs::write(dir.join("Cargo.lock"), "version = 4\n").unwrap();
+    git_commit_all(&dir, "chore: carimbo de versao", "so metadados");
+    // Só metadados de versão mudaram: a forma canônica é vazia e a
+    // impressão é a do vazio (SHA-256 de "" truncado em 16 hex).
+    assert_eq!(head_fingerprint(&dir), "e3b0c44298fc1c14");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_git_commits_diff_fingerprint_survives_rebase() {
+    let dir = temp_fixture("fprebase");
+    git_init(&dir);
+    std::fs::write(dir.join("doc.txt"), "l1\nl2\nl3\nl4\nl5\n").unwrap();
+    let base = git_commit_all(&dir, "chore: base", "raiz");
+    std::fs::write(dir.join("doc.txt"), "l1\nl2\nL3\nl4\nl5\n").unwrap();
+    let mudanca = git_commit_all(&dir, "feat: muda a linha tres", "mudanca");
+    let lua = create_lua_environment(&dir).expect("ambiente Lua");
+    let (fp_original, pai_original): (String, String) = lua
+        .load(
+            "local cs = gost.git_commits(10)\n\
+             return cs[1].diff_fingerprint, cs[1].parents[1]",
+        )
+        .eval()
+        .unwrap();
+    assert_eq!(pai_original, base);
+    // Nova base: uma linha a mais no topo do mesmo arquivo — o contexto
+    // do hunk muda, o conteúdo da mudança não.
+    git(&dir, &["checkout", "-q", &base]);
+    std::fs::write(dir.join("doc.txt"), "l0\nl1\nl2\nl3\nl4\nl5\n").unwrap();
+    git_commit_all(&dir, "feat: nova base", "contexto novo");
+    git(
+        &dir,
+        &[
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "cherry-pick",
+            &mudanca,
+        ],
+    );
+    let (fp_rebaseado, pai_rebaseado): (String, String) = lua
+        .load(
+            "local cs = gost.git_commits(10)\n\
+             return cs[1].diff_fingerprint, cs[1].parents[1]",
+        )
+        .eval()
+        .unwrap();
+    assert_ne!(pai_rebaseado, pai_original, "o rebase troca o pai");
+    assert_eq!(
+        fp_original, fp_rebaseado,
+        "a impressão é do conteúdo: sobrevive ao rebase"
+    );
+    assert!(!fp_original.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_git_commits_diff_fingerprint_of_merge_uses_first_parent() {
+    let dir = temp_fixture("fpmerge");
+    git_init(&dir);
+    std::fs::write(dir.join("comum.txt"), "base\n").unwrap();
+    git_commit_all(&dir, "chore: base", "raiz");
+    git(&dir, &["checkout", "-q", "-b", "feat/lateral"]);
+    std::fs::write(dir.join("lateral.txt"), "lateral\n").unwrap();
+    git_commit_all(&dir, "feat: arquivo lateral", "ramo");
+    let fp_lateral = head_fingerprint(&dir);
+    git(&dir, &["checkout", "-q", "main"]);
+    std::fs::write(dir.join("principal.txt"), "principal\n").unwrap();
+    git_commit_all(&dir, "feat: arquivo principal", "trunk");
+    git(
+        &dir,
+        &[
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge feat/lateral",
+            "feat/lateral",
+        ],
+    );
+    // O diff do merge contra o primeiro pai é exatamente a mudança do
+    // ramo lateral: a impressão é a do commit lateral.
+    assert_eq!(head_fingerprint(&dir), fp_lateral);
+    assert!(!fp_lateral.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
