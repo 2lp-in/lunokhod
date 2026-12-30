@@ -706,6 +706,92 @@ fn test_ph4_with_ancestor_pre_without_fp_fails_divergent() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---------- Linhagem por conteúdo: mutantes e fronteiras (fase 7) ----------
+
+#[test]
+fn test_rebased_ph4_with_matching_fp_but_no_ph5_fails() {
+    let (dir, _base) = fixture_with_base("fpbutnoph5");
+    git_commit_file(
+        &dir,
+        "prova.txt",
+        "conteudo da prova\n",
+        "test: testes novos (ref #42 - ph4)",
+        &trailer(PRE_NAO_PAI),
+    );
+    let fp = head_fingerprint(&dir);
+    git_amend_message(
+        &dir,
+        "test: testes novos (ref #42 - ph4)",
+        &trailer_fp(PRE_NAO_PAI, &fp),
+    );
+    // Sem fase 5: o fp confere a linhagem, mas não substitui o ciclo.
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "fp conferindo não dispensa a fase 5 posterior"
+    );
+    assert!(
+        check.detail.contains("Phase 5") || check.detail.contains("ph5"),
+        "o erro deve indicar a fase 5 ausente: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_ph4_with_matching_fp_but_zero_tests_fails_invalid() {
+    let (dir, _base) = fixture_with_base("fpbutinvalid");
+    git_commit_file(
+        &dir,
+        "prova.txt",
+        "conteudo da prova\n",
+        "test: testes novos (ref #42 - ph4)",
+        &trailer(PRE_NAO_PAI),
+    );
+    let fp = head_fingerprint(&dir);
+    let body = format!(
+        "Red-Proof: pre={} tests=0 failed=test_a fp={}",
+        PRE_NAO_PAI, fp
+    );
+    git_amend_message(&dir, "test: testes novos (ref #42 - ph4)", &body);
+    git_commit(&dir, "feat: implementacao (ref #42 - ph5)", "verde");
+    // A validade do registro vem antes da linhagem: fp não salva
+    // registro malformado.
+    let check = evaluate_fixture(&dir);
+    assert_eq!(
+        check.status,
+        CheckStatus::Fail,
+        "fp conferindo não salva registro inválido"
+    );
+    assert!(
+        check.detail.contains("malformed") || check.detail.contains("invalid"),
+        "o erro deve indicar registro inválido: {}",
+        check.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_git_commits_diff_fingerprint_changes_with_content() {
+    let dir = temp_fixture("fpchanges");
+    git_init(&dir);
+    std::fs::write(dir.join("alvo.txt"), "linha um\n").unwrap();
+    let base = git_commit_all(&dir, "chore: base", "raiz");
+    std::fs::write(dir.join("alvo.txt"), "linha um\nlinha dois\n").unwrap();
+    git_commit_all(&dir, "feat: versao a", "a");
+    let fp_a = head_fingerprint(&dir);
+    git(&dir, &["checkout", "-q", &base]);
+    std::fs::write(dir.join("alvo.txt"), "linha um\noutra linha\n").unwrap();
+    git_commit_all(&dir, "feat: versao b", "b");
+    let fp_b = head_fingerprint(&dir);
+    assert_ne!(
+        fp_a, fp_b,
+        "conteúdo diferente imprime diferente: a impressão não é constante"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- Suporte do motor: diff_fingerprint em gost.git_commits ----------
 
 /// Commita tudo que estiver na árvore de trabalho do fixture.
